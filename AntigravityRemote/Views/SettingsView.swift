@@ -2,28 +2,27 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var connectionManager: ConnectionManager
-    @ObservedObject var webController: WebPanelController
-    @Environment(\.presentationMode) private var presentationMode
 
     @State private var draftProfile: ServerProfile = ServerProfile()
+    @State private var draftToken: String = ""
     @State private var showingBonjour = false
-    @State private var showClearCacheAlert = false
+    @State private var savedBanner = false
 
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("主机配置列表")) {
+                Section(header: Text("节点列表")) {
                     ForEach(connectionManager.profiles) { profile in
                         Button {
                             connectionManager.selectProfile(profile.id)
-                            draftProfile = connectionManager.currentProfile
+                            loadDraft()
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(profile.name)
                                         .foregroundColor(.primary)
                                         .font(.body.weight(.medium))
-                                    Text(profile.lanURL.isEmpty ? profile.relayURL : profile.lanURL)
+                                    Text(profile.lanURL.isEmpty ? (profile.relayURL.isEmpty ? "未配置地址" : profile.relayURL) : profile.lanURL)
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
@@ -39,17 +38,20 @@ struct SettingsView: View {
                     .onDelete(perform: connectionManager.deleteProfiles)
 
                     Button {
-                        let newProfile = ServerProfile(name: "主机 \(connectionManager.profiles.count + 1)")
+                        let newProfile = ServerProfile(name: "节点 \(connectionManager.profiles.count + 1)")
                         connectionManager.updateProfile(newProfile)
                         connectionManager.selectProfile(newProfile.id)
-                        draftProfile = newProfile
+                        loadDraft()
                     } label: {
-                        Label("添加新主机", systemImage: "plus.circle")
+                        Label("新增 Antigravity 节点", systemImage: "plus.circle")
                     }
                 }
 
-                Section(header: Text("当前主机双通道配置"), footer: Text("智能双通道模式下，Wi-Fi 环境优先直连局域网，局域网不可达或切换蜂窝网络时自动无感切换至中转/官方 Web 面板。")) {
-                    TextField("主机名称", text: $draftProfile.name)
+                Section(
+                    header: Text("双通道与认证配置"),
+                    footer: Text("Token 使用 iOS Keychain 加密保存。智能双通道模式下，Wi-Fi 优先局域网直连，切蜂窝或局域网离线时自动切换至中转通道。")
+                ) {
+                    TextField("节点名称", text: $draftProfile.name)
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -71,41 +73,55 @@ struct SettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("中转 / 官方 Web 面板地址 (Relay)")
+                        Text("中转通道地址 (Relay)")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("例如: https://antigravity.google", text: $draftProfile.relayURL)
+                        TextField("例如: https://relay.example.com", text: $draftProfile.relayURL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .disableAutocorrection(true)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("健康探测路径")
+                        Text("认证 Token / Pairing Secret (Keychain)")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("例如: / 或 /health", text: $draftProfile.healthPath)
+                        SecureField("输入 Bearer Token（可选）", text: $draftToken)
                             .textInputAutocapitalization(.never)
                             .disableAutocorrection(true)
                     }
 
                     Toggle("允许局域网自签名 HTTPS 证书", isOn: $draftProfile.allowInsecureTLS)
-                    Toggle("使用桌面版 User-Agent", isOn: $draftProfile.useDesktopUserAgent)
+                }
 
-                    Button {
-                        connectionManager.updateProfile(draftProfile)
-                        presentationMode.wrappedValue.dismiss()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Text("保存并重新检测通道")
-                                .font(.body.weight(.semibold))
-                            Spacer()
-                        }
+                Section(header: Text("原生协议路径映射")) {
+                    HStack {
+                        Text("REST API 前缀")
+                        Spacer()
+                        TextField("/api", text: $draftProfile.apiPrefix)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                    }
+                    HStack {
+                        Text("WebSocket 路径")
+                        Spacer()
+                        TextField("/ws", text: $draftProfile.wsPath)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
+                    }
+                    HStack {
+                        Text("健康检查路径")
+                        Spacer()
+                        TextField("/api/health", text: $draftProfile.healthPath)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .disableAutocorrection(true)
                     }
                 }
 
-                Section(header: Text("通道切换策略")) {
+                Section(header: Text("双通道切换策略")) {
                     Picker("通道模式", selection: $connectionManager.channelMode) {
                         ForEach(ChannelMode.allCases) { mode in
                             Text(mode.displayName).tag(mode)
@@ -127,59 +143,44 @@ struct SettingsView: View {
                     }
 
                     HStack {
-                        Text("当前状态")
+                        Text("通道状态")
                         Spacer()
                         Text(connectionManager.statusMessage)
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.trailing)
                     }
-                }
 
-                Section(header: Text("Web 面板维护")) {
-                    Button(role: .destructive) {
-                        showClearCacheAlert = true
+                    Button {
+                        connectionManager.updateProfile(draftProfile, token: draftToken)
+                        savedBanner = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            savedBanner = false
+                        }
                     } label: {
-                        Label("清除 Web 缓存与登录 Cookie", systemImage: "trash")
+                        HStack {
+                            Spacer()
+                            Text(savedBanner ? "已保存并重测通道 ✓" : "保存并重新探测双通道")
+                                .font(.body.weight(.semibold))
+                            Spacer()
+                        }
                     }
                 }
             }
-            .navigationTitle("连接设置")
+            .navigationTitle("节点与通道")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") {
-                        presentationMode.wrappedValue.dismiss()
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("保存") {
-                        connectionManager.updateProfile(draftProfile)
-                        presentationMode.wrappedValue.dismiss()
-                    }
-                    .font(.body.weight(.semibold))
-                }
-            }
-            .onAppear {
-                draftProfile = connectionManager.currentProfile
-            }
-            .onChange(of: connectionManager.currentProfile) { updated in
-                draftProfile = updated
-            }
+            .onAppear { loadDraft() }
+            .onChange(of: connectionManager.currentProfile) { _ in loadDraft() }
             .sheet(isPresented: $showingBonjour) {
-                BonjourScannerView()
+                BonjourScannerView(showCloseButton: true)
                     .environmentObject(connectionManager)
-            }
-            .alert("确认清除缓存？", isPresented: $showClearCacheAlert) {
-                Button("取消", role: .cancel) { }
-                Button("清除", role: .destructive) {
-                    webController.clearWebsiteData()
-                    webController.reload()
-                }
-            } message: {
-                Text("这会清除所有 Web 面板的本地缓存与 Cookie，需要重新登录官方 Web 面板。")
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func loadDraft() {
+        draftProfile = connectionManager.currentProfile
+        draftToken = KeychainStore.loadToken(for: draftProfile.id)
     }
 }

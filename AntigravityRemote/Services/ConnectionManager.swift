@@ -2,7 +2,7 @@ import Foundation
 import Network
 import Combine
 
-private final class InsecureTLSDelegate: NSObject, URLSessionDelegate {
+final class SelfSignedTLSDelegate: NSObject, URLSessionDelegate {
     let allowInsecure: Bool
 
     init(allowInsecure: Bool) {
@@ -37,7 +37,7 @@ final class ConnectionManager: ObservableObject {
     @Published var channelMode: ChannelMode = .auto {
         didSet {
             UserDefaults.standard.set(channelMode.rawValue, forKey: Keys.channelMode)
-            Task { await evaluateChannels(forceReload: false) }
+            Task { await evaluateChannels(forceCheck: true) }
         }
     }
     @Published var autoSwitchInterval: TimeInterval = 15 {
@@ -48,22 +48,22 @@ final class ConnectionManager: ObservableObject {
     }
 
     @Published private(set) var activeChannel: ActiveChannel = .checking
-    @Published private(set) var activeURL: URL?
+    @Published private(set) var activeBaseURL: URL?
     @Published private(set) var lanLatencyMs: Int?
     @Published private(set) var relayLatencyMs: Int?
     @Published private(set) var networkTransport: NetworkTransport = .wifi
-    @Published private(set) var statusMessage: String = "正在初始化连接..."
+    @Published private(set) var statusMessage: String = "正在初始化双通道..."
     @Published private(set) var lastCheckedAt: Date?
 
     private enum Keys {
-        static let profiles = "ag_server_profiles_v1"
-        static let selectedProfileID = "ag_selected_profile_id_v1"
-        static let channelMode = "ag_channel_mode_v1"
-        static let autoSwitchInterval = "ag_auto_switch_interval_v1"
+        static let profiles = "ag_native_profiles_v2"
+        static let selectedProfileID = "ag_native_selected_profile_v2"
+        static let channelMode = "ag_native_channel_mode_v2"
+        static let autoSwitchInterval = "ag_native_interval_v2"
     }
 
     private let pathMonitor = NWPathMonitor()
-    private let monitorQueue = DispatchQueue(label: "com.antigravity.remote.network-monitor")
+    private let monitorQueue = DispatchQueue(label: "com.antigravity.remote.path-monitor")
     private var healthTimer: Timer?
     private var isEvaluating = false
 
@@ -73,6 +73,10 @@ final class ConnectionManager: ObservableObject {
             return found
         }
         return profiles.first ?? ServerProfile()
+    }
+
+    var currentAuthToken: String {
+        KeychainStore.loadToken(for: currentProfile.id)
     }
 
     var activeLatencyMs: Int? {
@@ -87,7 +91,7 @@ final class ConnectionManager: ObservableObject {
         loadPersistedState()
         startNetworkMonitor()
         restartHealthTimer()
-        Task { await evaluateChannels(forceReload: true) }
+        Task { await evaluateChannels(forceCheck: true) }
     }
 
     deinit {
@@ -95,26 +99,32 @@ final class ConnectionManager: ObservableObject {
         healthTimer?.invalidate()
     }
 
-    // MARK: - Profile Management
+    // MARK: - Profile & Token Management
 
-    func updateProfile(_ profile: ServerProfile) {
+    func updateProfile(_ profile: ServerProfile, token: String? = nil) {
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
             profiles[index] = profile
         } else {
             profiles.append(profile)
         }
+        if let token = token {
+            KeychainStore.saveToken(token, for: profile.id)
+        }
         if selectedProfileID == nil {
             selectedProfileID = profile.id
         }
-        Task { await evaluateChannels(forceReload: true) }
+        Task { await evaluateChannels(forceCheck: true) }
     }
 
     func selectProfile(_ id: UUID) {
         selectedProfileID = id
-        Task { await evaluateChannels(forceReload: true) }
+        Task { await evaluateChannels(forceCheck: true) }
     }
 
     func deleteProfiles(at offsets: IndexSet) {
+        for index in offsets {
+            KeychainStore.deleteToken(for: profiles[index].id)
+        }
         profiles.remove(atOffsets: offsets)
         if profiles.isEmpty {
             let fallback = ServerProfile()
@@ -124,39 +134,72 @@ final class ConnectionManager: ObservableObject {
                   !profiles.contains(where: { $0.id == selected }) {
             selectedProfileID = profiles.first?.id
         }
-        Task { await evaluateChannels(forceReload: true) }
+        Task { await evaluateChannels(forceCheck: true) }
     }
 
     func applyBonjourService(name: String, urlString: String, createNewProfile: Bool) {
         if createNewProfile {
-            var newProfile = ServerProfile(
-                name: name,
+            let newProfile = ServerProfile(
+                name: name.isEmpty ? "局域网节点" : name,
                 lanURL: urlString,
                 relayURL: currentProfile.relayURL,
+                apiPrefix: currentProfile.apiPrefix,
+                wsPath: currentProfile.wsPath,
                 healthPath: currentProfile.healthPath,
-                allowInsecureTLS: true,
-                useDesktopUserAgent: currentProfile.useDesktopUserAgent
+                allowInsecureTLS: true
             )
-            if newProfile.name.isEmpty {
-                newProfile.name = "局域网主机"
-            }
             profiles.append(newProfile)
             selectedProfileID = newProfile.id
         } else {
             var updated = currentProfile
             updated.lanURL = urlString
-            if updated.name == "默认主机" && !name.isEmpty {
+            if updated.name == "默认 Antigravity 节点" && !name.isEmpty {
                 updated.name = name
             }
             updateProfile(updated)
             return
         }
-        Task { await evaluateChannels(forceReload: true) }
+        Task { await evaluateChannels(forceCheck: true) }
     }
 
-    // MARK: - Channel Evaluation & Dual-Channel Switching
+    // MARK: - Endpoint Builders
 
-    func evaluateChannels(forceReload: Bool) async {
+    func makeAPIURL(path: String) -> URL? {
+        guard let base = activeBaseURL else { return nil }
+        let prefix = currentProfile.apiPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPrefix = prefix.hasPrefix("/") ? prefix : "/\(prefix)"
+        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
+        let combined = cleanPrefix == "/" ? cleanPath : "\(cleanPrefix)\(cleanPath)"
+        return URL(string: base.absoluteString + combined)
+    }
+
+    func makeWebSocketURL(sessionId: String) -> URL? {
+        guard let base = activeBaseURL,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        components.scheme = (components.scheme == "https") ? "wss" : "ws"
+        let wsPrefix = currentProfile.wsPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanWS = wsPrefix.hasPrefix("/") ? wsPrefix : "/\(wsPrefix)"
+        components.path = "\(cleanWS)/sessions/\(sessionId)"
+        let token = currentAuthToken
+        if !token.isEmpty {
+            components.queryItems = [URLQueryItem(name: "token", value: token)]
+        }
+        return components.url
+    }
+
+    func makeURLSession(timeout: TimeInterval = 20) -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = max(timeout * 2, 60)
+        let delegate = SelfSignedTLSDelegate(allowInsecure: currentProfile.allowInsecureTLS)
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    // MARK: - Dual-Channel Auto-Switch
+
+    func evaluateChannels(forceCheck: Bool) async {
         guard !isEvaluating else { return }
         isEvaluating = true
         defer {
@@ -168,225 +211,147 @@ final class ConnectionManager: ObservableObject {
 
         if networkTransport == .offline {
             activeChannel = .offline
-            statusMessage = "当前设备无网络连接"
+            activeBaseURL = nil
+            statusMessage = "设备离线，请检查网络连接"
             return
         }
 
-        if forceReload {
+        if forceCheck {
             activeChannel = .checking
-            statusMessage = "正在检测最佳通道..."
+            statusMessage = "正在探测局域网 / 中转通道..."
         }
 
         switch channelMode {
         case .lanOnly:
-            await applySingleChannel(
-                target: .lan,
-                url: profile.resolvedLANURL,
-                healthPath: profile.healthPath,
-                allowInsecureTLS: profile.allowInsecureTLS
-            )
-
+            await applyFixedChannel(target: .lan, url: profile.resolvedLANURL, profile: profile)
         case .relayOnly:
-            await applySingleChannel(
-                target: .relay,
-                url: profile.resolvedRelayURL,
-                healthPath: profile.healthPath,
-                allowInsecureTLS: profile.allowInsecureTLS
-            )
-
+            await applyFixedChannel(target: .relay, url: profile.resolvedRelayURL, profile: profile)
         case .auto:
-            await evaluateAutoMode(profile: profile)
+            await evaluateAutoChannels(profile: profile)
         }
     }
 
-    func reportWebViewLoadFailure() {
+    func reportTransportFailure() {
         guard channelMode == .auto else { return }
         let profile = currentProfile
-        if activeChannel == .lan, let relayURL = profile.resolvedRelayURL {
+        if activeChannel == .lan, let relay = profile.resolvedRelayURL {
             lanLatencyMs = nil
             activeChannel = .relay
-            activeURL = relayURL
-            statusMessage = "局域网加载失败，已自动切换至中转通道"
-        } else if activeChannel == .relay,
-                  networkTransport != .cellular,
-                  let lanURL = profile.resolvedLANURL {
-            Task {
-                let probe = await probeEndpoint(
-                    baseURL: lanURL,
-                    healthPath: profile.healthPath,
-                    timeout: 2.0,
-                    allowInsecureTLS: profile.allowInsecureTLS
-                )
-                if let latency = probe {
-                    lanLatencyMs = latency
-                    activeChannel = .lan
-                    activeURL = lanURL
-                    statusMessage = "中转异常，已切换至局域网直连 (\(latency)ms)"
-                }
-            }
+            activeBaseURL = relay
+            statusMessage = "局域网请求异常，已自动故障转移至中转通道"
+        } else {
+            Task { await evaluateChannels(forceCheck: false) }
         }
     }
 
-    private func evaluateAutoMode(profile: ServerProfile) async {
+    private func evaluateAutoChannels(profile: ServerProfile) async {
         let lanURL = profile.resolvedLANURL
         let relayURL = profile.resolvedRelayURL
 
-        // On cellular, skip LAN probe and use Relay directly to avoid unnecessary timeout delay.
+        // On Cellular, route straight to Relay without wasting time probing LAN.
         if networkTransport == .cellular {
             lanLatencyMs = nil
             if let relay = relayURL {
-                let relayRTT = await probeEndpoint(
-                    baseURL: relay,
-                    healthPath: profile.healthPath,
-                    timeout: 4.5,
-                    allowInsecureTLS: profile.allowInsecureTLS
-                )
-                relayLatencyMs = relayRTT
+                let rtt = await probe(baseURL: relay, profile: profile, timeout: 4.5)
+                relayLatencyMs = rtt
                 activeChannel = .relay
-                activeURL = relay
-                if let rtt = relayRTT {
-                    statusMessage = "蜂窝网络 · 已走中转通道 (\(rtt)ms)"
-                } else {
-                    statusMessage = "蜂窝网络 · 正在使用中转通道"
-                }
+                activeBaseURL = relay
+                statusMessage = rtt != nil ? "蜂窝网络 · 中转通道 (\(rtt!)ms)" : "蜂窝网络 · 使用中转通道"
             } else {
                 activeChannel = .offline
-                statusMessage = "蜂窝网络下未配置中转地址"
+                activeBaseURL = nil
+                statusMessage = "蜂窝网络下请先配置中转节点地址"
             }
             return
         }
 
-        // Wi-Fi / Wired: prefer LAN if configured and reachable.
+        // On Wi-Fi / Wired, prefer LAN direct first.
         if let lan = lanURL {
-            let lanRTT = await probeEndpoint(
-                baseURL: lan,
-                healthPath: profile.healthPath,
-                timeout: 2.2,
-                allowInsecureTLS: profile.allowInsecureTLS
-            )
+            let lanRTT = await probe(baseURL: lan, profile: profile, timeout: 2.0)
             lanLatencyMs = lanRTT
             if let rtt = lanRTT {
                 activeChannel = .lan
-                activeURL = lan
-                statusMessage = "局域网直连可用 (\(rtt)ms)"
+                activeBaseURL = lan
+                statusMessage = "局域网直连已就绪 (\(rtt)ms)"
                 return
             }
         } else {
             lanLatencyMs = nil
         }
 
-        // LAN unreachable or not configured -> fall back to Relay.
+        // Fall back to Relay.
         if let relay = relayURL {
-            let relayRTT = await probeEndpoint(
-                baseURL: relay,
-                healthPath: profile.healthPath,
-                timeout: 4.5,
-                allowInsecureTLS: profile.allowInsecureTLS
-            )
+            let relayRTT = await probe(baseURL: relay, profile: profile, timeout: 4.5)
             relayLatencyMs = relayRTT
             activeChannel = .relay
-            activeURL = relay
+            activeBaseURL = relay
             if let rtt = relayRTT {
                 statusMessage = lanURL == nil
-                    ? "未配置局域网 · 已走中转通道 (\(rtt)ms)"
-                    : "局域网不可达 · 已自动切换至中转 (\(rtt)ms)"
+                    ? "中转通道已就绪 (\(rtt)ms)"
+                    : "局域网不可达 · 已自动切至中转 (\(rtt)ms)"
             } else {
-                statusMessage = "已回退至中转通道（探测超时，仍尝试加载）"
+                statusMessage = "已切换至中转通道（等待节点响应）"
             }
         } else {
             activeChannel = .offline
-            activeURL = nil
-            statusMessage = "局域网不可达且未配置中转地址"
+            activeBaseURL = nil
+            statusMessage = "未配置可用节点，请通过 Bonjour 扫描或手动填写"
         }
     }
 
-    private func applySingleChannel(
-        target: ActiveChannel,
-        url: URL?,
-        healthPath: String,
-        allowInsecureTLS: Bool
-    ) async {
+    private func applyFixedChannel(target: ActiveChannel, url: URL?, profile: ServerProfile) async {
         guard let url = url else {
             activeChannel = .offline
-            activeURL = nil
+            activeBaseURL = nil
             statusMessage = target == .lan ? "未配置局域网地址" : "未配置中转地址"
             return
         }
-
-        let rtt = await probeEndpoint(
-            baseURL: url,
-            healthPath: healthPath,
-            timeout: target == .lan ? 2.5 : 4.5,
-            allowInsecureTLS: allowInsecureTLS
-        )
-
+        let rtt = await probe(baseURL: url, profile: profile, timeout: target == .lan ? 2.5 : 4.5)
         if target == .lan {
             lanLatencyMs = rtt
         } else {
             relayLatencyMs = rtt
         }
-
         activeChannel = target
-        activeURL = url
-        if let rtt = rtt {
-            statusMessage = "\(target.label) (\(rtt)ms)"
-        } else {
-            statusMessage = "\(target.label)（健康检查无响应，尝试直接加载）"
-        }
+        activeBaseURL = url
+        statusMessage = rtt != nil ? "\(target.label) (\(rtt!)ms)" : "\(target.label)（探测超时）"
     }
 
-    private func probeEndpoint(
-        baseURL: URL,
-        healthPath: String,
-        timeout: TimeInterval,
-        allowInsecureTLS: Bool
-    ) async -> Int? {
+    private func probe(baseURL: URL, profile: ServerProfile, timeout: TimeInterval) async -> Int? {
+        let path = profile.healthPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let probeURL: URL
-        let trimmedPath = healthPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedPath.isEmpty || trimmedPath == "/" {
+        if path.isEmpty || path == "/" {
             probeURL = baseURL
-        } else if let combined = URL(string: trimmedPath, relativeTo: baseURL)?.absoluteURL {
-            probeURL = combined
         } else {
-            probeURL = baseURL
+            let clean = path.hasPrefix("/") ? path : "/\(path)"
+            probeURL = URL(string: baseURL.absoluteString + clean) ?? baseURL
         }
 
         var request = URLRequest(url: probeURL)
-        request.httpMethod = "HEAD"
+        request.httpMethod = "GET"
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let token = KeychainStore.loadToken(for: profile.id)
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
-        let delegate = InsecureTLSDelegate(allowInsecure: allowInsecureTLS)
+        let delegate = SelfSignedTLSDelegate(allowInsecure: profile.allowInsecureTLS)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         let start = CFAbsoluteTimeGetCurrent()
         do {
             let (_, response) = try await session.data(for: request)
-            let elapsedMs = max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
-            if let http = response as? HTTPURLResponse {
-                // 2xx, 3xx, 401/403 (auth required), 405 (HEAD not allowed) all confirm server reachability.
-                if (100...499).contains(http.statusCode) {
-                    return elapsedMs
-                }
+            let ms = max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            if let http = response as? HTTPURLResponse, (100...499).contains(http.statusCode) {
+                return ms
             }
-            return elapsedMs
+            return nil
         } catch {
-            // Retry with lightweight GET if HEAD was rejected at transport/proxy layer
-            var getRequest = request
-            getRequest.httpMethod = "GET"
-            do {
-                let (_, response) = try await session.data(for: getRequest)
-                let elapsedMs = max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
-                if let http = response as? HTTPURLResponse, (100...499).contains(http.statusCode) {
-                    return elapsedMs
-                }
-            } catch {
-                return nil
-            }
             return nil
         }
     }
@@ -413,7 +378,7 @@ final class ConnectionManager: ObservableObject {
                 let changed = self.networkTransport != transport
                 self.networkTransport = transport
                 if changed {
-                    await self.evaluateChannels(forceReload: false)
+                    await self.evaluateChannels(forceCheck: false)
                 }
             }
         }
@@ -427,7 +392,7 @@ final class ConnectionManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 if self.channelMode == .auto {
-                    await self.evaluateChannels(forceReload: false)
+                    await self.evaluateChannels(forceCheck: false)
                 }
             }
         }
@@ -441,13 +406,13 @@ final class ConnectionManager: ObservableObject {
            !decoded.isEmpty {
             profiles = decoded
         } else {
-            let defaultProfile = ServerProfile()
-            profiles = [defaultProfile]
-            selectedProfileID = defaultProfile.id
+            let fallback = ServerProfile()
+            profiles = [fallback]
+            selectedProfileID = fallback.id
         }
 
-        if let idString = UserDefaults.standard.string(forKey: Keys.selectedProfileID),
-           let uuid = UUID(uuidString: idString),
+        if let idStr = UserDefaults.standard.string(forKey: Keys.selectedProfileID),
+           let uuid = UUID(uuidString: idStr),
            profiles.contains(where: { $0.id == uuid }) {
             selectedProfileID = uuid
         } else {
@@ -459,9 +424,9 @@ final class ConnectionManager: ObservableObject {
             channelMode = mode
         }
 
-        let savedInterval = UserDefaults.standard.double(forKey: Keys.autoSwitchInterval)
-        if savedInterval >= 5 {
-            autoSwitchInterval = savedInterval
+        let interval = UserDefaults.standard.double(forKey: Keys.autoSwitchInterval)
+        if interval >= 5 {
+            autoSwitchInterval = interval
         }
     }
 

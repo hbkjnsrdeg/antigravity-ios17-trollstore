@@ -2,82 +2,119 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var connectionManager: ConnectionManager
-    @StateObject private var webController = WebPanelController()
+    @EnvironmentObject private var apiClient: AntigravityAPIClient
 
-    @State private var showBonjourSheet = false
-    @State private var showSettingsSheet = false
-    @State private var isImmersiveMode = false
+    @State private var showCreateSession = false
+    @State private var newSessionTitle = ""
+    @State private var newSessionWorkspace = "~/workspace"
+    @State private var createError: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !isImmersiveMode {
-                topStatusBar
-            }
-
-            if webController.isLoading && webController.estimatedProgress < 1.0 {
-                ProgressView(value: webController.estimatedProgress)
-                    .progressViewStyle(LinearProgressViewStyle(tint: .accentColor))
-                    .frame(height: 2)
-            }
-
-            ZStack {
-                if let targetURL = connectionManager.activeURL {
-                    WebPanelView(
-                        url: targetURL,
-                        allowInsecureTLS: connectionManager.currentProfile.allowInsecureTLS,
-                        useDesktopUserAgent: connectionManager.currentProfile.useDesktopUserAgent,
-                        controller: webController,
-                        onNetworkFailure: {
-                            connectionManager.reportWebViewLoadFailure()
-                        }
-                    )
-                } else {
-                    emptyStateView
+        TabView {
+            sessionsTab
+                .tabItem {
+                    Label("会话", systemImage: "bubble.left.and.bubble.right.fill")
                 }
 
-                if let errorMsg = webController.lastErrorMessage {
-                    errorOverlay(message: errorMsg)
-                }
-
-                if isImmersiveMode {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isImmersiveMode = false
-                                }
-                            } label: {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.caption.weight(.bold))
-                                    .padding(8)
-                                    .background(Color(.systemBackground).opacity(0.85))
-                                    .clipShape(Circle())
-                                    .shadow(radius: 3)
-                            }
-                            .padding(.trailing, 12)
-                            .padding(.top, 8)
-                        }
-                        Spacer()
-                    }
-                }
-            }
-
-            if !isImmersiveMode {
-                bottomToolbar
-            }
-        }
-        .sheet(isPresented: $showBonjourSheet) {
             BonjourScannerView()
-                .environmentObject(connectionManager)
-        }
-        .sheet(isPresented: $showSettingsSheet) {
-            SettingsView(webController: webController)
-                .environmentObject(connectionManager)
+                .tabItem {
+                    Label("Bonjour", systemImage: "bonjour")
+                }
+
+            SettingsView()
+                .tabItem {
+                    Label("节点", systemImage: "server.rack")
+                }
         }
     }
 
-    private var topStatusBar: some View {
+    private var sessionsTab: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                channelStatusHeader
+
+                List {
+                    if let error = apiClient.lastError {
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("同步远程会话失败", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.orange)
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+
+                    Section(header: Text("远程 Agent 会话 (\(apiClient.sessions.count))")) {
+                        if apiClient.isLoadingSessions && apiClient.sessions.isEmpty {
+                            HStack {
+                                Spacer()
+                                ProgressView("正在拉取远程会话...")
+                                Spacer()
+                            }
+                            .padding(.vertical, 20)
+                        } else if apiClient.sessions.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("暂无远程会话")
+                                    .font(.headline)
+                                Text("请先在「Bonjour」扫描局域网节点或在「节点」配置中转地址，然后下拉刷新或点击右上角 + 创建新会话。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 10)
+                        } else {
+                            ForEach(apiClient.sessions) { session in
+                                NavigationLink(destination: SessionChatView(session: session)) {
+                                    sessionRow(session)
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(InsetGroupedListStyle())
+                .refreshable {
+                    await connectionManager.evaluateChannels(forceCheck: false)
+                    await apiClient.fetchSessions()
+                }
+            }
+            .navigationTitle("Antigravity")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        Task {
+                            await connectionManager.evaluateChannels(forceCheck: true)
+                            await apiClient.fetchSessions()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showCreateSession = true
+                    } label: {
+                        Image(systemName: "plus.bubble.fill")
+                    }
+                }
+            }
+            .sheet(isPresented: $showCreateSession) {
+                createSessionSheet
+            }
+            .onAppear {
+                Task { await apiClient.fetchSessions() }
+            }
+            .onChange(of: connectionManager.activeBaseURL) { _ in
+                Task { await apiClient.fetchSessions() }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private var channelStatusHeader: some View {
         HStack(spacing: 8) {
             Menu {
                 ForEach(ChannelMode.allCases) { mode in
@@ -93,12 +130,12 @@ struct ContentView: View {
                 }
                 Divider()
                 Button {
-                    Task { await connectionManager.evaluateChannels(forceReload: true) }
+                    Task { await connectionManager.evaluateChannels(forceCheck: true) }
                 } label: {
-                    Label("立即重新探测双通道", systemImage: "arrow.triangle.2.circlepath")
+                    Label("重新探测双通道", systemImage: "arrow.triangle.2.circlepath")
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(channelColor)
                         .frame(width: 8, height: 8)
@@ -129,149 +166,97 @@ struct ContentView: View {
 
             Spacer()
 
-            Button {
-                showBonjourSheet = true
-            } label: {
-                Image(systemName: "bonjour")
-                    .font(.body)
-            }
-            .accessibilityLabel("Bonjour 扫描")
-
-            Button {
-                showSettingsSheet = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.body)
-            }
-            .accessibilityLabel("设置")
+            Text(connectionManager.networkTransport.rawValue)
+                .font(.caption2)
+                .foregroundColor(.secondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color(.secondarySystemBackground))
     }
 
-    private var bottomToolbar: some View {
-        HStack {
-            Button {
-                webController.goBack()
-            } label: {
-                Image(systemName: "chevron.backward")
+    private func sessionRow(_ session: RemoteSession) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(session.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Text(session.status.displayText)
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(statusColor(session.status).opacity(0.15))
+                    .foregroundColor(statusColor(session.status))
+                    .cornerRadius(4)
             }
-            .disabled(!webController.canGoBack)
-
-            Spacer()
-
-            Button {
-                webController.goForward()
-            } label: {
-                Image(systemName: "chevron.forward")
+            if !session.lastPreview.isEmpty {
+                Text(session.lastPreview)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
             }
-            .disabled(!webController.canGoForward)
-
-            Spacer()
-
-            Button {
-                if let url = connectionManager.activeURL {
-                    webController.loadIfNeeded(url, force: true)
-                } else {
-                    Task { await connectionManager.evaluateChannels(forceReload: true) }
-                }
-            } label: {
-                Image(systemName: "house")
-            }
-
-            Spacer()
-
-            Button {
-                webController.reload()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-
-            Spacer()
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isImmersiveMode = true
-                }
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
+            HStack {
+                Label(session.workspace, systemImage: "folder")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text(session.model)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
         }
-        .font(.system(size: 16, weight: .medium))
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .background(Color(.secondarySystemBackground))
+        .padding(.vertical, 4)
     }
 
-    private var emptyStateView: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .font(.system(size: 44))
-                .foregroundColor(.accentColor)
-
-            Text("Antigravity 远程客户端")
-                .font(.title3.weight(.semibold))
-
-            Text(connectionManager.statusMessage)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-
-            HStack(spacing: 12) {
-                Button {
-                    showBonjourSheet = true
-                } label: {
-                    Label("Bonjour 扫描", systemImage: "bonjour")
+    private var createSessionSheet: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("新建远程会话")) {
+                    TextField("会话标题（例如：修复登录 Bug）", text: $newSessionTitle)
+                    TextField("远程工作区路径", text: $newSessionWorkspace)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
                 }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    showSettingsSheet = true
-                } label: {
-                    Label("配置地址", systemImage: "slider.horizontal.3")
+                if let createError = createError {
+                    Section {
+                        Text(createError)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
                 }
-                .buttonStyle(.bordered)
+            }
+            .navigationTitle("新建会话")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") {
+                        showCreateSession = false
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("创建") {
+                        Task {
+                            createError = nil
+                            let title = newSessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            do {
+                                _ = try await apiClient.createSession(
+                                    title: title.isEmpty ? "新远程任务" : title,
+                                    workspace: newSessionWorkspace
+                                )
+                                newSessionTitle = ""
+                                showCreateSession = false
+                            } catch {
+                                createError = error.localizedDescription
+                            }
+                        }
+                    }
+                    .font(.body.weight(.semibold))
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
-    }
-
-    private func errorOverlay(message: String) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 36))
-                .foregroundColor(.orange)
-
-            Text("页面加载失败")
-                .font(.headline)
-
-            Text(message)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-
-            HStack(spacing: 12) {
-                Button("重试加载") {
-                    webController.reload()
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("重测双通道") {
-                    webController.lastErrorMessage = nil
-                    Task { await connectionManager.evaluateChannels(forceReload: true) }
-                }
-                .buttonStyle(.bordered)
-            }
-        }
-        .padding(24)
-        .background(Color(.systemBackground).opacity(0.96))
-        .cornerRadius(16)
-        .shadow(color: Color.black.opacity(0.15), radius: 12)
-        .padding(24)
+        .navigationViewStyle(.stack)
     }
 
     private var channelColor: Color {
@@ -280,6 +265,15 @@ struct ContentView: View {
         case .relay: return .blue
         case .checking: return .orange
         case .offline: return .red
+        }
+    }
+
+    private func statusColor(_ status: SessionStatus) -> Color {
+        switch status {
+        case .idle: return .secondary
+        case .running: return .blue
+        case .waitingApproval: return .orange
+        case .errored: return .red
         }
     }
 }

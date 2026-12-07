@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct BonjourScannerView: View {
+    var showCloseButton: Bool = false
+
     @EnvironmentObject private var connectionManager: ConnectionManager
     @Environment(\.presentationMode) private var presentationMode
     @StateObject private var scanner = BonjourScanner()
@@ -76,8 +78,10 @@ struct BonjourScannerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") {
-                        presentationMode.wrappedValue.dismiss()
+                    if showCloseButton {
+                        Button("关闭") {
+                            presentationMode.wrappedValue.dismiss()
+                        }
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
