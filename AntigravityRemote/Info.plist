@@ -28,6 +28,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>antigravity-remote</string>
+				<string>agy-remote</string>
 			</array>
 		</dict>
 	</array>
@@ -45,6 +46,8 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_antigravity._tcp</string>
+		<string>_multigravity._tcp</string>
+		<string>_mgy._tcp</string>
 		<string>_http._tcp</string>
 		<string>_https._tcp</string>
 	</array>

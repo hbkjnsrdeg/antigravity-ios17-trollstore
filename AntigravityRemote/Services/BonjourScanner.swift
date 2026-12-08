@@ -13,7 +13,14 @@ struct DiscoveredService: Identifiable, Equatable, Sendable {
     let txtMetadata: [String: String]
 
     var isAntigravityService: Bool {
-        type.lowercased().contains("antigravity") || name.lowercased().contains("antigravity")
+        let lowerType = type.lowercased()
+        let lowerName = name.lowercased()
+        return lowerType.contains("antigravity")
+            || lowerType.contains("multigravity")
+            || lowerType.contains("_mgy.")
+            || lowerName.contains("antigravity")
+            || lowerName.contains("multigravity")
+            || lowerName.contains("agy")
     }
 
     var scheme: String {
@@ -87,6 +94,8 @@ final class BonjourScanner {
 private final class BonjourDelegateBridge: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
     private let serviceTypes = [
         "_antigravity._tcp.",
+        "_multigravity._tcp.",
+        "_mgy._tcp.",
         "_http._tcp.",
         "_https._tcp."
     ]

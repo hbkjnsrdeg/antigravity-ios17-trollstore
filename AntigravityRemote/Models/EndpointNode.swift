@@ -189,15 +189,27 @@ struct ParsedRemoteLink: Equatable, Sendable {
 }
 
 enum NativeLinkParser {
+    static func parseBatch(_ multilineInput: String) -> [ParsedRemoteLink] {
+        let lines = multilineInput
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        return lines.compactMap { parse($0) }
+    }
+
     static func parse(_ rawInput: String) -> ParsedRemoteLink? {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // 1. Custom app deep-link: antigravity-remote://connect?url=...&token=...&name=...
-        if trimmed.lowercased().hasPrefix("antigravity-remote://"),
+        // 1. Custom app deep-links: antigravity-remote://connect?url=...&token=...&name=...
+        let lowerTrimmed = trimmed.lowercased()
+        if (lowerTrimmed.hasPrefix("antigravity-remote://")
+            || lowerTrimmed.hasPrefix("agy-remote://")
+            || lowerTrimmed.hasPrefix("antigravity://")
+            || lowerTrimmed.hasPrefix("agy://")),
            let comps = URLComponents(string: trimmed) {
             let items = comps.queryItems ?? []
-            if let innerURL = items.first(where: { $0.name == "url" || $0.name == "target" })?.value,
+            if let innerURL = items.first(where: { $0.name == "url" || $0.name == "target" || $0.name == "server" })?.value,
                var parsed = parse(innerURL) {
                 if let customName = items.first(where: { $0.name == "name" })?.value, !customName.isEmpty {
                     var updated = parsed.node

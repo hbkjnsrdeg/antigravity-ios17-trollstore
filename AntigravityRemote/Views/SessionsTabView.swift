@@ -479,7 +479,8 @@ struct SessionsTabView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("解析并接入") {
-                        if router.importLink(quickLinkInput, activateImmediately: true) != nil {
+                        let imported = router.importLinksBatch(quickLinkInput)
+                        if !imported.isEmpty {
                             importFeedback = nil
                             quickLinkInput = ""
                             showQuickImport = false

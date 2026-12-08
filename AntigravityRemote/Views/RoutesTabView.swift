@@ -222,9 +222,9 @@ struct RoutesTabView: View {
     private var importLinkSheet: some View {
         NavigationStack {
             Form {
-                Section("粘贴远程链接") {
-                    TextField("https://accounts.google.com/AccountChooser?... 或中转/局域网地址", text: $pasteInput, axis: .vertical)
-                        .lineLimit(3...6)
+                Section {
+                    TextField("每行一条：原生链接 / 一堆中转地址 / 局域网地址", text: $pasteInput, axis: .vertical)
+                        .lineLimit(4...10)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button {
@@ -232,6 +232,10 @@ struct RoutesTabView: View {
                     } label: {
                         Label("读取剪贴板", systemImage: "doc.on.clipboard")
                     }
+                } header: {
+                    Text("批量导入节点（每行一条）")
+                } footer: {
+                    Text("可一次性粘贴多条链接（如 1 条 Google AccountChooser 原生链接 + 多条中转节点 + 局域网 IP），自动分类入池并立即并发测速。")
                 }
                 if let importError {
                     Section {
@@ -239,15 +243,16 @@ struct RoutesTabView: View {
                     }
                 }
             }
-            .navigationTitle("智能导入节点")
+            .navigationTitle("智能批量导入")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { showImportSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("导入") {
-                        if router.importLink(pasteInput, activateImmediately: true) != nil {
+                    Button("导入并测速") {
+                        let imported = router.importLinksBatch(pasteInput)
+                        if !imported.isEmpty {
                             importError = nil
                             pasteInput = ""
                             showImportSheet = false

@@ -211,6 +211,60 @@ final class TransportRouter {
         return targetNode
     }
 
+    @discardableResult
+    func importLinksBatch(_ multiline: String) -> [EndpointNode] {
+        let parsedList = NativeLinkParser.parseBatch(multiline)
+        guard !parsedList.isEmpty else { return [] }
+
+        var imported: [EndpointNode] = []
+        for (offset, parsed) in parsedList.enumerated() {
+            var candidate = parsed.node
+            if candidate.category == .relay {
+                candidate.priority = 10 + offset
+            }
+            if let saved = upsertImportedNode(candidate, token: parsed.extractedToken) {
+                imported.append(saved)
+            }
+        }
+
+        if imported.count == 1, let only = imported.first, only.category == .nativeLink {
+            pinnedNodeID = only.id
+            routingStrategy = .pinnedNode
+            activeNode = only
+            statusMessage = "已接入原生远程链接：\(only.name)"
+        } else {
+            Task { await probeAllNodes(reason: "批量导入 \(imported.count) 个节点") }
+        }
+        return imported
+    }
+
+    private func upsertImportedNode(_ node: EndpointNode, token: String?) -> EndpointNode? {
+        let targetNode: EndpointNode
+        if var existing = nodes.first(where: {
+            $0.baseURL == node.baseURL ||
+            (!node.remoteSessionID.isEmpty && $0.remoteSessionID == node.remoteSessionID)
+        }) {
+            existing.baseURL = node.baseURL
+            existing.directRemoteURL = node.directRemoteURL
+            existing.accountEmail = node.accountEmail
+            existing.isEnabled = true
+            targetNode = existing
+        } else {
+            targetNode = node
+        }
+
+        if let idx = nodes.firstIndex(where: { $0.id == targetNode.id }) {
+            nodes[idx] = targetNode
+        } else {
+            nodes.append(targetNode)
+        }
+        if let token {
+            KeychainStore.saveToken(token, for: targetNode.id)
+        }
+        logger.log(.success, category: "Import", "已导入\(targetNode.category.displayName)：\(targetNode.name)")
+        return targetNode
+    }
+
     // MARK: - Concurrent Multi-Channel Probing & Selection
 
     func probeAllNodes(reason: String = "手动测速") async {
