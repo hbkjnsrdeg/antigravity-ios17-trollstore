@@ -12,7 +12,7 @@ final class SelfSignedTLSDelegate: NSObject, URLSessionDelegate {
     func urlSession(
         _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         if allowInsecure,
            challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -77,7 +77,7 @@ final class TransportRouter {
 
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.antigravity.remote.ios17.path")
-    private var probeTimer: Timer?
+    private nonisolated(unsafe) var probeTimer: Timer?
 
     init(logger: DiagnosticLogStore) {
         self.logger = logger
