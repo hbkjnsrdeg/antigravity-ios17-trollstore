@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct WorkspaceFilesView: View {
     let sessionId: String

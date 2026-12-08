@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SessionChatView: View {
     let session: RemoteSession

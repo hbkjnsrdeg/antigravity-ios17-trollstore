@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SessionsTabView: View {
     @Environment(TransportRouter.self) private var router
