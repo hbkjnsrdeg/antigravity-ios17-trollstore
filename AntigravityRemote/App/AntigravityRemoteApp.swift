@@ -2,20 +2,30 @@ import SwiftUI
 
 @main
 struct AntigravityRemoteApp: App {
-    @StateObject private var connectionManager: ConnectionManager
-    @StateObject private var apiClient: AntigravityAPIClient
+    @State private var logger: DiagnosticLogStore
+    @State private var router: TransportRouter
+    @State private var apiClient: AGYProtocolClient
+    @State private var panelController: OfficialPanelController
 
     init() {
-        let manager = ConnectionManager()
-        _connectionManager = StateObject(wrappedValue: manager)
-        _apiClient = StateObject(wrappedValue: AntigravityAPIClient(connectionManager: manager))
+        let logStore = DiagnosticLogStore()
+        let transportRouter = TransportRouter(logger: logStore)
+        let protocolClient = AGYProtocolClient(router: transportRouter)
+        let panelCtrl = OfficialPanelController()
+
+        _logger = State(initialValue: logStore)
+        _router = State(initialValue: transportRouter)
+        _apiClient = State(initialValue: protocolClient)
+        _panelController = State(initialValue: panelCtrl)
     }
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(connectionManager)
-                .environmentObject(apiClient)
+                .environment(logger)
+                .environment(router)
+                .environment(apiClient)
+                .environment(panelController)
         }
     }
 }

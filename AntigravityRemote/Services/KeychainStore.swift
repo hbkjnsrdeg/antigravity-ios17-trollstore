@@ -2,12 +2,12 @@ import Foundation
 import Security
 
 enum KeychainStore {
-    private static let service = "com.antigravity.remote.auth"
+    private static let service = "com.antigravity.remote.node-auth"
 
-    static func saveToken(_ token: String, for profileID: UUID) {
-        let account = profileID.uuidString
+    static func saveToken(_ token: String, for nodeID: UUID) {
+        let account = nodeID.uuidString
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        deleteToken(for: profileID)
+        deleteToken(for: nodeID)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
 
         let query: [String: Any] = [
@@ -20,11 +20,11 @@ enum KeychainStore {
         SecItemAdd(query as CFDictionary, nil)
     }
 
-    static func loadToken(for profileID: UUID) -> String {
+    static func loadToken(for nodeID: UUID) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: profileID.uuidString,
+            kSecAttrAccount as String: nodeID.uuidString,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
@@ -38,11 +38,11 @@ enum KeychainStore {
         return token
     }
 
-    static func deleteToken(for profileID: UUID) {
+    static func deleteToken(for nodeID: UUID) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: profileID.uuidString
+            kSecAttrAccount as String: nodeID.uuidString
         ]
         SecItemDelete(query as CFDictionary)
     }

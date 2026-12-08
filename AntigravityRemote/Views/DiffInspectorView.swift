@@ -3,42 +3,33 @@ import SwiftUI
 struct DiffInspectorView: View {
     let sessionId: String
 
-    @EnvironmentObject private var apiClient: AntigravityAPIClient
-    @Environment(\.presentationMode) private var presentationMode
+    @Environment(AGYProtocolClient.self) private var apiClient
+    @Environment(\.dismiss) private var dismiss
 
     @State private var diffs: [FileDiffItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Group {
                 if isLoading {
-                    ProgressView("正在拉取代码变更...")
-                } else if let errorMessage = errorMessage {
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.largeTitle)
-                            .foregroundColor(.orange)
+                    ProgressView("正在拉取远程 Git Diff...")
+                } else if let errorMessage {
+                    ContentUnavailableView {
+                        Label("拉取失败", systemImage: "exclamationmark.triangle")
+                    } description: {
                         Text(errorMessage)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal)
-                        Button("重试") {
-                            Task { await loadDiffs() }
-                        }
-                        .buttonStyle(.borderedProminent)
+                    } actions: {
+                        Button("重试") { Task { await loadDiffs() } }
+                            .buttonStyle(.borderedProminent)
                     }
                 } else if diffs.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "checkmark.seal")
-                            .font(.largeTitle)
-                            .foregroundColor(.green)
-                        Text("当前会话暂无未提交代码变更")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
+                    ContentUnavailableView(
+                        "暂无未提交变更",
+                        systemImage: "checkmark.seal",
+                        description: Text("当前远程工作区没有检测到代码 Diff。")
+                    )
                 } else {
                     List(diffs) { item in
                         DisclosureGroup {
@@ -47,10 +38,10 @@ struct DiffInspectorView: View {
                                     ForEach(Array(item.patch.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
                                         Text(line.isEmpty ? " " : line)
                                             .font(.system(.caption2, design: .monospaced))
-                                            .foregroundColor(diffLineColor(line))
+                                            .foregroundStyle(diffColor(line))
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .padding(.horizontal, 4)
-                                            .background(diffLineBackground(line))
+                                            .background(diffBackground(line))
                                     }
                                 }
                             }
@@ -62,42 +53,35 @@ struct DiffInspectorView: View {
                                     .lineLimit(1)
                                 HStack(spacing: 8) {
                                     Text(item.status.uppercased())
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundColor(.blue)
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.blue)
                                     Text("+\(item.additions)")
                                         .font(.caption2.monospacedDigit())
-                                        .foregroundColor(.green)
+                                        .foregroundStyle(.green)
                                     Text("-\(item.deletions)")
                                         .font(.caption2.monospacedDigit())
-                                        .foregroundColor(.red)
+                                        .foregroundStyle(.red)
                                 }
                             }
                         }
                     }
-                    .listStyle(InsetGroupedListStyle())
+                    .listStyle(.insetGrouped)
                 }
             }
             .navigationTitle("代码变更 (Git Diff)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") {
-                        presentationMode.wrappedValue.dismiss()
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await loadDiffs() }
-                    } label: {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { Task { await loadDiffs() } } label: {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
             }
-            .onAppear {
-                Task { await loadDiffs() }
-            }
+            .task { await loadDiffs() }
         }
-        .navigationViewStyle(.stack)
     }
 
     private func loadDiffs() async {
@@ -111,16 +95,16 @@ struct DiffInspectorView: View {
         }
     }
 
-    private func diffLineColor(_ line: String) -> Color {
+    private func diffColor(_ line: String) -> Color {
         if line.hasPrefix("+") && !line.hasPrefix("+++") { return .green }
         if line.hasPrefix("-") && !line.hasPrefix("---") { return .red }
         if line.hasPrefix("@@") { return .blue }
         return .primary
     }
 
-    private func diffLineBackground(_ line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return Color.green.opacity(0.1) }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return Color.red.opacity(0.1) }
+    private func diffBackground(_ line: String) -> Color {
+        if line.hasPrefix("+") && !line.hasPrefix("+++") { return .green.opacity(0.1) }
+        if line.hasPrefix("-") && !line.hasPrefix("---") { return .red.opacity(0.1) }
         return .clear
     }
 }

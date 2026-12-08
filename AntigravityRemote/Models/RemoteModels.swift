@@ -1,6 +1,6 @@
 import Foundation
 
-enum SessionStatus: String, Codable, Equatable {
+enum SessionStatus: String, Codable, Equatable, Sendable {
     case idle
     case running
     case waitingApproval = "waiting_approval"
@@ -16,7 +16,7 @@ enum SessionStatus: String, Codable, Equatable {
     }
 }
 
-struct RemoteSession: Identifiable, Codable, Equatable {
+struct RemoteSession: Identifiable, Codable, Equatable, Hashable, Sendable {
     let id: String
     var title: String
     var workspace: String
@@ -44,19 +44,19 @@ struct RemoteSession: Identifiable, Codable, Equatable {
     }
 }
 
-enum MessageRole: String, Codable, Equatable {
+enum MessageRole: String, Codable, Equatable, Sendable {
     case user
     case assistant
     case system
 }
 
-enum ToolCallStatus: String, Codable, Equatable {
+enum ToolCallStatus: String, Codable, Equatable, Sendable {
     case running
     case completed
     case failed
 }
 
-struct ToolCallItem: Identifiable, Codable, Equatable {
+struct ToolCallItem: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var name: String
     var summary: String
@@ -65,13 +65,13 @@ struct ToolCallItem: Identifiable, Codable, Equatable {
     var status: ToolCallStatus
 }
 
-enum ApprovalStatus: String, Codable, Equatable {
+enum ApprovalStatus: String, Codable, Equatable, Sendable {
     case pending
     case approved
     case rejected
 }
 
-struct ApprovalRequest: Identifiable, Codable, Equatable {
+struct ApprovalRequest: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var toolName: String
     var description: String
@@ -79,7 +79,7 @@ struct ApprovalRequest: Identifiable, Codable, Equatable {
     var status: ApprovalStatus
 }
 
-struct ChatMessage: Identifiable, Codable, Equatable {
+struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var role: MessageRole
     var content: String
@@ -110,7 +110,7 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     }
 }
 
-struct FileDiffItem: Identifiable, Codable, Equatable {
+struct FileDiffItem: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var path: String
     var status: String
@@ -119,7 +119,20 @@ struct FileDiffItem: Identifiable, Codable, Equatable {
     var patch: String
 }
 
-struct StreamEventEnvelope: Decodable {
+struct RemoteFileEntry: Identifiable, Codable, Equatable, Hashable, Sendable {
+    var id: String { path }
+    let name: String
+    let path: String
+    let isDirectory: Bool
+    let sizeBytes: Int?
+}
+
+struct RemoteFileContentResponse: Codable, Sendable {
+    let path: String
+    let content: String
+}
+
+struct StreamEventEnvelope: Decodable, Sendable {
     let type: String
     let messageId: String?
     let delta: String?
@@ -129,4 +142,19 @@ struct StreamEventEnvelope: Decodable {
     let approval: ApprovalRequest?
     let status: SessionStatus?
     let errorMessage: String?
+}
+
+struct DiagnosticLogEntry: Identifiable, Equatable, Sendable {
+    enum Level: String, Sendable {
+        case info = "INFO"
+        case success = "OK"
+        case warning = "WARN"
+        case error = "ERR"
+    }
+
+    let id = UUID()
+    let timestamp: Date
+    let level: Level
+    let category: String
+    let message: String
 }

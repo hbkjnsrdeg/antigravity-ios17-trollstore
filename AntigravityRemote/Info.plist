@@ -18,6 +18,19 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.antigravity.remote</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>antigravity-remote</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -35,8 +48,10 @@
 		<string>_http._tcp</string>
 		<string>_https._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Antigravity Remote 需要使用相机扫描远程配对二维码或原生连接链接。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Antigravity Remote 需要访问局域网以通过 Bonjour 扫描并直连局域网内的 Antigravity 服务。</string>
+	<string>Antigravity Remote 需要访问本地网络以通过 Bonjour 扫描并直连局域网内的 Antigravity 节点。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
